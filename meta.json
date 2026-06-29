@@ -2,7 +2,7 @@
   "$schema": "https://dl.viam.dev/module.schema.json",
   "module_id": "yao-chen:mcp3008-sensor",
   "visibility": "public",
-  "url": "",
+  "url": "https://github.com/yao-stuy/mcp3008-adc-sensor-module",
   "description": "MCP3008 10-bit 8-channel ADC sensor module over SPI for Raspberry Pi (hardware spidev or software bit-bang via lgpio).",
   "models": [
     {
