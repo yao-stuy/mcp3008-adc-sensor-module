@@ -63,6 +63,19 @@ Enable SPI on the Pi: `sudo raspi-config` → Interface Options → SPI.
 `oversampling` > 1) and `channel_N_voltage` per active channel.
 `DoCommand({"read_channel": N})` reads one channel on demand.
 
+Every reading also includes three live diagnostics so you can see both sampling
+rates directly in the app's sensor card / data tab:
+
+| Key | Meaning |
+|---|---|
+| `board_sample_rate_hz` | ADC conversions/sec the **Pi + MCP3008** achieved this reading (channels × oversampling ÷ read time) — the hardware's rate |
+| `viam_reading_rate_hz` | how often **viam-server** is calling `get_readings` — your data-capture / poll rate (`0` on the very first call) |
+| `samples_per_reading` | channels × oversampling done in this reading |
+
+Use these to tune: `board_sample_rate_hz` shows the ceiling the SPI clock +
+oversampling give you; `viam_reading_rate_hz` shows how fast Viam is actually
+asking for data (set by the data-capture frequency or your client's poll loop).
+
 ---
 
 ## Tuning sampling rate & resolution

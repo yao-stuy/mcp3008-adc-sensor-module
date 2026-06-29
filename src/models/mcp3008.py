@@ -33,6 +33,15 @@ Readings returned by get_readings()
   "channel_0_voltage": float  0.0–Vref (calculated voltage)
   ... one pair for each channel listed in active_channels
 
+  Plus three diagnostics every reading:
+  "board_sample_rate_hz": float  ADC conversions/sec the Pi+MCP3008 achieved
+                                  during this reading (channels × oversampling
+                                  ÷ time spent reading). The hardware's rate.
+  "viam_reading_rate_hz":  float  how often viam-server is calling get_readings,
+                                  i.e. your data-capture / poll rate. 0 on the
+                                  first call (no interval yet). Viam's rate.
+  "samples_per_reading":   int    channels × oversampling done this reading
+
 Configuration attributes (set in app.viam CONFIGURE tab)
 ----------------------------------------------------------
   use_hardware_spi  bool   true (default) / false
@@ -84,6 +93,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from typing import Any, ClassVar, Dict, Mapping, Optional, Sequence, Tuple
 
 from typing_extensions import Self
@@ -235,6 +245,7 @@ class MCP3008(Sensor, EasyResource):
     _active_channels: list[int]
     _vref: float
     _oversampling: int
+    _last_read_ts: Optional[float]   # perf_counter() of the previous get_readings
 
     # ── Config validation (called before new()) ─────────────────────────────
 
@@ -324,6 +335,7 @@ class MCP3008(Sensor, EasyResource):
             if "oversampling" in fields
             else DEFAULT_OVERSAMPLING
         )
+        sensor._last_read_ts = None
 
         if "active_channels" in fields:
             sensor._active_channels = sorted({
@@ -400,10 +412,24 @@ class MCP3008(Sensor, EasyResource):
         results: dict[str, SensorReading] = {}
         n = self._oversampling
 
+        # Viam reading rate: how often viam-server calls this method (your
+        # data-capture / poll frequency), derived from the gap since last call.
+        now = time.perf_counter()
+        if self._last_read_ts is not None and now > self._last_read_ts:
+            viam_rate = round(1.0 / (now - self._last_read_ts), 3)
+        else:
+            viam_rate = 0.0   # first call — no interval yet
+        self._last_read_ts = now
+
+        # Board sample rate: actual ADC conversions/sec achieved over SPI during
+        # this reading. We time only the conversion work (channels × oversampling).
+        conversions = 0
+        read_start = time.perf_counter()
         for ch in self._active_channels:
             try:
                 if n == 1:
                     raw_val: float = self._spi.read_channel(ch)
+                    conversions += 1
                     raw_out: float = int(raw_val)
                 else:
                     # Average N conversions. Averaging uncorrelated noise raises
@@ -412,6 +438,7 @@ class MCP3008(Sensor, EasyResource):
                     total = 0
                     for _ in range(n):
                         total += self._spi.read_channel(ch)
+                        conversions += 1
                     raw_val = total / n
                     raw_out = round(raw_val, 3)
                 voltage = round((raw_val / ADC_MAX) * self._vref, 6)
@@ -424,6 +451,14 @@ class MCP3008(Sensor, EasyResource):
                 self.logger.error("Failed to read channel %d: %s", ch, exc)
                 results[f"channel_{ch}_raw"]     = -1
                 results[f"channel_{ch}_voltage"] = -1.0
+        read_elapsed = time.perf_counter() - read_start
+
+        board_rate = round(conversions / read_elapsed, 1) if (read_elapsed > 0 and conversions) else 0.0
+
+        # Diagnostics, returned alongside the channel readings.
+        results["board_sample_rate_hz"] = board_rate   # ADC conversions/sec the Pi achieved
+        results["viam_reading_rate_hz"] = viam_rate     # get_readings calls/sec from viam-server
+        results["samples_per_reading"]  = conversions   # channels × oversampling
 
         return results
 
