@@ -28,7 +28,8 @@ Wiring reference (hardware SPI, default)
 
 Readings returned by get_readings()
 --------------------------------------
-  "channel_0_raw":     int    0–1023   (10-bit ADC count)
+  "channel_0_raw":     number 0–1023   (10-bit count; a float average when
+                                         oversampling > 1, else an int)
   "channel_0_voltage": float  0.0–Vref (calculated voltage)
   ... one pair for each channel listed in active_channels
 
@@ -48,10 +49,40 @@ Configuration attributes (set in app.viam CONFIGURE tab)
   --- Common ---
   active_channels   list   Channels to read, e.g. [0,1,2]. Default: [0]
   vref_voltage      float  ADC reference voltage in volts. Default: 3.3
+  oversampling      int    Samples averaged per channel per reading. Default 1.
+
+Tuning sampling rate & resolution
+----------------------------------
+There are two independent knobs:
+
+1. spi_max_speed_hz — raw conversion throughput.
+   Each MCP3008 read is ~18 SPI clocks, so a faster clock = faster samples.
+   Safe maximums (datasheet): ~1.35 MHz at VDD/VREF = 3.3 V, ~3.6 MHz at 5 V.
+   Going above the datasheet max corrupts conversions. Hardware SPI honors this
+   directly; software bit-bang is far slower and ignores it. To go faster, raise
+   spi_max_speed_hz (e.g. 1350000 at 3.3 V) and prefer hardware SPI.
+
+2. oversampling — trade samples for resolution / lower noise.
+   The driver takes `oversampling` readings of each channel and averages them.
+   Averaging uncorrelated noise improves the effective number of bits (ENOB) by
+   ~0.5 * log2(N), i.e. every 4x of oversampling buys ~1 extra bit and halves
+   RMS noise relative to a single sample:
+        oversampling   extra bits   effective resolution
+             1            +0              10.0 bits
+             4            +1              11.0 bits
+            16            +2              12.0 bits
+            64            +3              13.0 bits
+           256            +4              14.0 bits
+   Cost: each reading does N conversions, so the per-reading time scales with N
+   (and your achievable get_readings rate drops by ~N). Pick the smallest N that
+   gives you the noise floor you need. Oversampling only helps when there is at
+   least ~1 LSB of noise/dither on the signal; on a perfectly clean, steady DC
+   input it just returns the same number.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 from typing import Any, ClassVar, Dict, Mapping, Optional, Sequence, Tuple
 
@@ -73,6 +104,8 @@ DEFAULT_SPI_BUS  = 0
 DEFAULT_SPI_DEV  = 0
 DEFAULT_SPI_HZ   = 1_000_000  # 1 MHz (MCP3008 max at 3.3V is ~1.35 MHz)
 DEFAULT_GPIO_CHIP = 4         # gpiochip4 on Raspberry Pi 5
+DEFAULT_OVERSAMPLING = 1      # samples averaged per reading (1 = off)
+MAX_OVERSAMPLING     = 4096   # guardrail: above this a reading gets very slow
 
 
 # ── Software SPI (bit-bang via lgpio — works on RPi 5) ─────────────────────────
@@ -201,6 +234,7 @@ class MCP3008(Sensor, EasyResource):
     _spi: _HardwareSPI | _SoftwareSPI | None
     _active_channels: list[int]
     _vref: float
+    _oversampling: int
 
     # ── Config validation (called before new()) ─────────────────────────────
 
@@ -252,6 +286,15 @@ class MCP3008(Sensor, EasyResource):
                     f"Typical values: 3.3 (default) or 5.0."
                 )
 
+        # Validate oversampling
+        if "oversampling" in fields:
+            n = int(fields["oversampling"].number_value)
+            if not (1 <= n <= MAX_OVERSAMPLING):
+                raise ValueError(
+                    f"'oversampling' must be between 1 and {MAX_OVERSAMPLING}, got {n}. "
+                    f"1 = no oversampling; 4x oversampling adds ~1 effective bit."
+                )
+
         return [], []  # No component dependencies
 
     # ── Constructor ─────────────────────────────────────────────────────────────
@@ -274,6 +317,12 @@ class MCP3008(Sensor, EasyResource):
             fields["vref_voltage"].number_value
             if "vref_voltage" in fields
             else DEFAULT_VREF
+        )
+
+        sensor._oversampling = (
+            max(1, int(fields["oversampling"].number_value))
+            if "oversampling" in fields
+            else DEFAULT_OVERSAMPLING
         )
 
         if "active_channels" in fields:
@@ -309,10 +358,14 @@ class MCP3008(Sensor, EasyResource):
                 clk, din, dout, cs, chip,
             )
 
+        eff_bits = 10.0 + 0.5 * math.log2(sensor._oversampling)
         sensor.logger.info(
-            "MCP3008 ready — active channels: %s  Vref: %.2fV",
+            "MCP3008 ready — active channels: %s  Vref: %.2fV  "
+            "oversampling: %dx (~%.1f effective bits)",
             sensor._active_channels,
             sensor._vref,
+            sensor._oversampling,
+            eff_bits,
         )
         return sensor
 
@@ -345,14 +398,28 @@ class MCP3008(Sensor, EasyResource):
             raise RuntimeError("SPI interface not initialized")
 
         results: dict[str, SensorReading] = {}
+        n = self._oversampling
 
         for ch in self._active_channels:
             try:
-                raw     = self._spi.read_channel(ch)
-                voltage = round((raw / ADC_MAX) * self._vref, 4)
-                results[f"channel_{ch}_raw"]     = raw
+                if n == 1:
+                    raw_val: float = self._spi.read_channel(ch)
+                    raw_out: float = int(raw_val)
+                else:
+                    # Average N conversions. Averaging uncorrelated noise raises
+                    # effective resolution by ~0.5*log2(N), and the mean carries
+                    # sub-LSB information, so we report it as a float.
+                    total = 0
+                    for _ in range(n):
+                        total += self._spi.read_channel(ch)
+                    raw_val = total / n
+                    raw_out = round(raw_val, 3)
+                voltage = round((raw_val / ADC_MAX) * self._vref, 6)
+                results[f"channel_{ch}_raw"]     = raw_out
                 results[f"channel_{ch}_voltage"] = voltage
-                self.logger.debug("CH%d: raw=%d  voltage=%.4fV", ch, raw, voltage)
+                self.logger.debug(
+                    "CH%d: raw=%s  voltage=%.6fV (avg of %d)", ch, raw_out, voltage, n
+                )
             except Exception as exc:
                 self.logger.error("Failed to read channel %d: %s", ch, exc)
                 results[f"channel_{ch}_raw"]     = -1

@@ -40,9 +40,10 @@ Enable SPI on the Pi: `sudo raspi-config` → Interface Options → SPI.
   "use_hardware_spi": true,
   "spi_bus": 0,
   "spi_device": 0,
-  "spi_max_speed_hz": 1000000,
+  "spi_max_speed_hz": 1350000,
   "active_channels": [0, 1],
-  "vref_voltage": 3.3
+  "vref_voltage": 3.3,
+  "oversampling": 16
 }
 ```
 
@@ -51,14 +52,61 @@ Enable SPI on the Pi: `sudo raspi-config` → Interface Options → SPI.
 | `use_hardware_spi` | bool  | `true`    | `false` = software bit-bang via lgpio |
 | `spi_bus`          | int   | `0`       | hardware SPI bus |
 | `spi_device`       | int   | `0`       | hardware SPI device (CE number) |
-| `spi_max_speed_hz` | int   | `1000000` | clock speed (MCP3008 max ~1.35 MHz at 3.3 V) |
+| `spi_max_speed_hz` | int   | `1000000` | SPI clock; raise for faster samples (see below) |
 | `clk_pin`/`din_pin`/`dout_pin`/`cs_pin` | int | — | **required** when `use_hardware_spi` is `false` (BCM GPIO numbers) |
 | `gpio_chip`        | int   | `4`       | lgpio chip: `4` for Pi 5, `0` for Pi 4 |
 | `active_channels`  | list  | `[0]`     | channels to read, 0–7 |
 | `vref_voltage`     | float | `3.3`     | reference voltage |
+| `oversampling`     | int   | `1`       | samples averaged per channel (see below) |
 
-`get_readings()` returns `channel_N_raw` (0–1023) and `channel_N_voltage` per
-active channel. `DoCommand({"read_channel": N})` reads one channel on demand.
+`get_readings()` returns `channel_N_raw` (0–1023; a float average when
+`oversampling` > 1) and `channel_N_voltage` per active channel.
+`DoCommand({"read_channel": N})` reads one channel on demand.
+
+---
+
+## Tuning sampling rate & resolution
+
+Two independent knobs, both editable live in the **CONFIGURE** tab:
+
+### 1. `spi_max_speed_hz` — raw throughput
+Each MCP3008 conversion is ~18 SPI clocks, so a faster clock means faster
+samples. Datasheet maximums:
+
+| VDD / VREF | Max SPI clock |
+|---|---|
+| 3.3 V | ~1.35 MHz → set `1350000` |
+| 5.0 V | ~3.6 MHz → set `3600000` |
+
+Going **above** the datasheet max corrupts conversions, so don't exceed it.
+Hardware SPI honors this directly; software bit-bang is much slower and ignores
+it — use hardware SPI when you care about speed. In practice the ceiling on
+`get_readings` rate is usually Python/SPI per-call overhead, not the clock, so
+the bigger lever for *clean* data is oversampling below.
+
+### 2. `oversampling` — trade samples for resolution & lower noise
+The driver takes `oversampling` readings per channel and averages them.
+Averaging uncorrelated noise raises the effective number of bits (ENOB) by
+about `0.5 × log2(N)` and cuts RMS noise by `√N`:
+
+| `oversampling` | extra bits | effective resolution | per-reading cost |
+|---|---|---|---|
+| 1   | +0 | 10.0 bits | 1× (default) |
+| 4   | +1 | 11.0 bits | 4× slower |
+| 16  | +2 | 12.0 bits | 16× slower |
+| 64  | +3 | 13.0 bits | 64× slower |
+| 256 | +4 | 14.0 bits | 256× slower |
+
+Each reading does N conversions, so your achievable `get_readings` rate drops by
+~N — pick the smallest N that gets you to the noise floor you need. Oversampling
+only helps when there's at least ~1 LSB of noise/dither on the signal; on a
+perfectly clean, steady DC input it just returns the same number. With
+`oversampling > 1`, `channel_N_raw` becomes a float (e.g. `512.375`) because the
+average carries sub-LSB information.
+
+**Rule of thumb:** want maximum speed → `oversampling: 1`, raise `spi_max_speed_hz`.
+Want maximum stability → bump `oversampling` (16–64 is a good start for a noisy
+load-cell/INA amp signal).
 
 ---
 
