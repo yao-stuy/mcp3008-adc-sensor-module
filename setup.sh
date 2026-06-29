@@ -38,7 +38,21 @@ echo "Virtualenv found/created. Installing/upgrading Python packages..."
 if ! [ -f .installed ]; then
     if ! $PYTHON -m pip install -r requirements.txt -Uqq; then
         exit 1
-    else
-        touch .installed
     fi
+
+    # Best-effort: software-SPI backend (lgpio) builds a C extension that needs
+    # swig + Python headers. Install them and lgpio if we can, but NEVER fail the
+    # build over it — hardware SPI (the default) doesn't use lgpio at all.
+    if command -v apt-get >/dev/null 2>&1; then
+        SUDO="sudo"
+        command -v sudo >/dev/null 2>&1 || SUDO=""
+        $SUDO apt-get install -qqy swig python3-dev gcc >/dev/null 2>&1 || true
+    fi
+    if $PYTHON -m pip install "lgpio>=0.2.2.0" -qq 2>/dev/null; then
+        echo "lgpio installed — software SPI available."
+    else
+        echo "[setup.sh] lgpio unavailable (no swig/toolchain); hardware SPI still works."
+    fi
+
+    touch .installed
 fi

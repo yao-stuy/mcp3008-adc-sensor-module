@@ -4,5 +4,7 @@ viam-sdk>=0.28.0
 # Hardware SPI — uses the Linux spidev kernel driver (default SPI mode)
 spidev>=3.6
 
-# Software SPI — GPIO bit-bang via lgpio (supports Raspberry Pi 5)
-lgpio>=0.2.2.0
+# Software SPI — GPIO bit-bang via lgpio (Raspberry Pi 5).
+# Installed best-effort by setup.sh, NOT here: lgpio compiles from source and
+# needs swig + headers, which would otherwise fail the cloud build. Hardware SPI
+# (the default) needs none of this.
