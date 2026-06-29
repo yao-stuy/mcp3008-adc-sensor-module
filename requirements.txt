@@ -1,0 +1,8 @@
+# Viam Python SDK
+viam-sdk>=0.28.0
+
+# Hardware SPI — uses the Linux spidev kernel driver (default SPI mode)
+spidev>=3.6
+
+# Software SPI — GPIO bit-bang via lgpio (supports Raspberry Pi 5)
+lgpio>=0.2.2.0

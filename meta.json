@@ -1,0 +1,23 @@
+{
+  "$schema": "https://dl.viam.dev/module.schema.json",
+  "module_id": "yao-chen:mcp3008-sensor",
+  "visibility": "public",
+  "url": "",
+  "description": "MCP3008 10-bit 8-channel ADC sensor module over SPI for Raspberry Pi (hardware spidev or software bit-bang via lgpio).",
+  "models": [
+    {
+      "api": "rdk:component:sensor",
+      "model": "yao-chen:mcp3008-sensor:mcp3008",
+      "markdown_link": "README.md",
+      "description": "MCP3008 ADC — reads 1–8 single-ended channels over SPI, reports raw 0–1023 counts and calculated voltages."
+    }
+  ],
+  "entrypoint": "dist/main",
+  "first_run": "",
+  "build": {
+    "setup": "./setup.sh",
+    "build": "./build.sh",
+    "path": "dist/archive.tar.gz",
+    "arch": ["linux/arm64"]
+  }
+}
